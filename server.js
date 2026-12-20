@@ -1,66 +1,41 @@
 
 const express = require("express");
+
 const app = express();
+const PORT = process.env.PORT || 3000;
 
-app.use(express.json({ limit: "4kb" }));
+app.use(express.json({ limit: "10kb" }));
 
+// Check whether the server is running
 app.get("/", (req, res) => {
-  res.json({ status: "Roblox AI backend online" });
+  res.json({
+    status: "online",
+    message: "Roblox AI chatbot backend is running!"
+  });
 });
 
-app.post("/chat", async (req, res) => {
+// Receive a message from Roblox
+app.post("/chat", (req, res) => {
   const message = req.body?.message;
 
-  if (typeof message !== "string" ||
-      message.length < 1 || message.length > 500) {
+  if (typeof message !== "string" || !message.trim()) {
     return res.status(400).json({
-      error: "Message must be 1–500 characters."
+      error: "Please send a message."
     });
   }
 
-  if (!process.env.OPENAI_API_KEY) {
-    return res.status(503).json({
-      error: "AI is not configured yet."
+  if (message.length > 1000) {
+    return res.status(400).json({
+      error: "Message is too long. Maximum 1000 characters."
     });
   }
 
-  try {
-    const response = await fetch(
-      "https://api.openai.com/v1/responses",
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${process.env.OPENAI_API_KEY}`
-        },
-        body: JSON.stringify({
-          model: process.env.OPENAI_MODEL || "gpt-4.1-mini",
-          instructions: "You are a helpful Roblox game assistant. Keep replies short and safe.",
-          input: message,
-          max_output_tokens: 150
-        }),
-        signal: AbortSignal.timeout(20000)
-      }
-    );
-
-    const data = await response.json();
-
-    if (!response.ok) {
-      return res.status(502).json({
-        error: "The AI service could not answer."
-      });
-    }
-
-    const reply = (data.output || [])
-      .flatMap(item => item.content || [])
-      .filter(item => item.type === "output_text")
-      .map(item => item.text)
-      .join("\n");
-
-    res.json({ reply: reply || "No answer returned." });
-  } catch {
-    res.status(502).json({ error: "AI connection failed." });
-  }
+  // Temporary test reply. No API key is needed.
+  res.json({
+    reply: `Your message was received: ${message.trim()}. The Roblox chatbot server is working!`
+  });
 });
 
-app.listen(process.env.PORT || 3000, "0.0.0.0");
+app.listen(PORT, "0.0.0.0", () => {
+  console.log(`Chatbot server listening on port ${PORT}`);
+});
