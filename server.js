@@ -2,129 +2,117 @@
 const express = require("express");
 
 const app = express();
-const PORT = process.env.PORT || 3000;
-
 app.use(express.json({ limit: "10kb" }));
 
-// Basic per-IP request limit: 10 requests per 5 minutes.
-const requestCounts = new Map();
-const WINDOW_MS = 5 * 60 * 1000;
-const MAX_REQUESTS = 10;
+const PORT = process.env.PORT || 3000;
+const GEMINI_MODEL =
+  process.env.GEMINI_MODEL || "gemini-4-hydrogen";
 
+let aiClient;
+
+async function getAI() {
+  if (!process.env.GEMINI_API_KEY) {
+    throw new Error("Missing GEMINI_API_KEY environment variable.");
+  }
+
+  if (!aiClient) {
+    const { GoogleGenAI } = await import("@google/genai");
+    aiClient = new GoogleGenAI({
+      apiKey: process.env.GEMINI_API_KEY,
+    });
+  }
+
+  return aiClient;
+}
+
+// Test the server in your browser
 app.get("/", (req, res) => {
   res.json({
     status: "online",
-    message: "Roblox AI chatbot backend is running!"
+    message: "Roblox Gemini chatbot backend is running!",
   });
 });
 
+// Browser test for the chat endpoint
+app.get("/chat", (req, res) => {
+  res.json({
+    message: "Chat endpoint is ready. Send a POST request with a message.",
+    example: { message: "Hello!" },
+  });
+});
+
+// Roblox sends messages to this endpoint
 app.post("/chat", async (req, res) => {
-  const ip = req.ip || req.socket.remoteAddress || "unknown";
-  const now = Date.now();
-  let record = requestCounts.get(ip);
-
-  if (!record || now - record.start >= WINDOW_MS) {
-    record = { start: now, count: 0 };
-  }
-
-  record.count += 1;
-  requestCounts.set(ip, record);
-
-  if (record.count > MAX_REQUESTS) {
-    return res.status(429).json({
-      error: "Too many messages. Please wait five minutes."
-    });
-  }
-
-  const message = req.body?.message;
-
-  if (typeof message !== "string" || !message.trim()) {
-    return res.status(400).json({
-      error: "Please send a message."
-    });
-  }
-
-  if (message.length > 1000) {
-    return res.status(400).json({
-      error: "Messages must be 1000 characters or fewer."
-    });
-  }
-
-  const apiKey = process.env.OPENAI_API_KEY;
-
-  if (!apiKey) {
-    return res.status(503).json({
-      error: "AI is not configured yet. Add the API key in Render."
-    });
-  }
-
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 25000);
+    const message = req.body?.message ?? req.body?.text;
 
-    let response;
-    try {
-      response = await fetch("https://api.openai.com/v1/responses", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${apiKey}`
-        },
-        body: JSON.stringify({
-          model: process.env.OPENAI_MODEL || "gpt-4.1-mini",
-          instructions:
-            "You are a helpful assistant inside a Roblox game. " +
-            "Use clear, friendly language. Keep answers concise and safe for younger users. " +
-            "Do not claim to control the Roblox game or access live information unless a tool provides it.",
-          input: message.trim(),
-          max_output_tokens: 250,
-          store: false
-        }),
-        signal: controller.signal
-      });
-    } finally {
-      clearTimeout(timeout);
-    }
-
-    const data = await response.json().catch(() => ({}));
-
-    if (!response.ok) {
-      // Keep secret details and raw provider errors out of the player response.
-      console.error("AI provider request failed with status:", response.status);
-      return res.status(502).json({
-        error: response.status === 429
-          ? "The AI service is busy or has reached a usage limit."
-          : "The AI service could not answer. Please try again later."
+    if (typeof message !== "string" || !message.trim()) {
+      return res.status(400).json({
+        error: "Please send a non-empty message.",
       });
     }
 
-    const reply = (data.output || [])
-      .filter(item => item.type === "message")
-      .flatMap(item => item.content || [])
-      .filter(item => item.type === "output_text")
-      .map(item => item.text)
-      .join("\n")
-      .trim();
+    if (message.length > 2000) {
+      return res.status(400).json({
+        error: "Message is too long. Maximum is 2000 characters.",
+      });
+    }
 
-    if (!reply) {
+    const ai = await getAI();
+
+    const interaction = await ai.interactions.create({
+      model: GEMINI_MODEL,
+      input:
+        "You are a helpful, friendly assistant inside a Roblox game. " +
+        "Explain things clearly and keep answers concise.\n\n" +
+        "Player message: " +
+        message.trim(),
+      store: false,
+    });
+
+    const reply = interaction.output_text;
+
+    if (!reply || !reply.trim()) {
       return res.status(502).json({
-        error: "The AI returned an empty answer. Please try again."
+        error: "The AI returned an empty response. Please try again.",
       });
     }
 
     return res.json({ reply });
   } catch (error) {
-    console.error(
-      "Chat request failed:",
-      error.name === "AbortError" ? "AI request timed out" : error.message
-    );
+    // Detailed error stays in Render logs, not in the public response.
+    console.error("Gemini request failed:", {
+      name: error?.name,
+      status: error?.status,
+      message: error?.message,
+    });
+
+    const status = Number(error?.status);
+
+    if (status === 429) {
+      return res.status(429).json({
+        error: "Gemini usage limit reached. Please try again later.",
+      });
+    }
+
+    if (status === 401 || status === 403) {
+      return res.status(502).json({
+        error: "Gemini authentication failed. Check the server API key.",
+      });
+    }
+
+    if (status === 400 || status === 404) {
+      return res.status(502).json({
+        error: "Gemini rejected the request or model. Check Render logs.",
+      });
+    }
 
     return res.status(502).json({
-      error: "Could not reach the AI service. Please try again."
+      error: "The AI service is busy or unavailable. Please try again.",
     });
   }
 });
 
-app.listen(PORT, () => {
-  console.log(`AI chatbot backend listening on port ${PORT}`);
+app.listen(PORT, "0.0.0.0", () => {
+  console.log(`Chatbot server running on port ${PORT}`);
 });
